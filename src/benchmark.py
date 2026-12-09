@@ -160,7 +160,7 @@ def main():
     else:
         print(f"Fastest correct model: {winner['model']} ({winner['median_ms']:.4f} ms median)")
 
-    # Save the raw measurements and summary, not the email content itself.
+    # Save the raw measurements and summary, not the email content itself
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
     prefix = OUTPUT_DIR / "single_email_benchmark"
     results.to_csv(prefix.with_suffix(".csv"), index=False, float_format="%.9f")
