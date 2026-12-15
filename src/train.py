@@ -1,9 +1,7 @@
 import argparse
 import gc
-import json
 import os
 import sys
-import re
 import shutil
 import time
 from hashlib import file_digest
@@ -25,13 +23,13 @@ from sklearn.model_selection import train_test_split
 from sklearn.naive_bayes import MultinomialNB
 from sklearn.pipeline import Pipeline, make_pipeline
 
+from common import DECISION_THRESHOLD, MODEL_NAMES, MODELS_DIR, ROOT, normalize_text
 from deep_models import DistilBertClassifier, TextCNNClassifier
+from package_model import write_manifest
 
-ROOT = Path(__file__).resolve().parents[1]
 DATA_PATH = ROOT / "data" / "phishing_email.csv"
 METRICS_PATH = ROOT / "results" / "metrics.csv"
 BASELINE_METRICS_PATH = ROOT / "results" / "baseline_metrics.csv"
-MODELS_DIR = ROOT / "models"
 
 TEXT = "text_combined"
 LABEL = "label"
@@ -68,11 +66,6 @@ def tracking_location() -> str:
     """Where the runs go, without user name or password."""
     uri = mlflow.get_tracking_uri()
     return "local database mlflow_local.db" if uri.startswith("sqlite") else uri
-
-
-def normalize_text(text: str) -> str:
-    """The same cleaning as in load_dataset, for a single email at prediction time."""
-    return re.sub(r"\s+", " ", text).strip().lower()
 
 
 def load_dataset(path: Path):
@@ -205,7 +198,7 @@ class CascadeClassifier:
         return probability
 
     def predict(self, texts):
-        return (self.predict_proba(texts) >= 0.5).astype(int)
+        return (self.predict_proba(texts) >= DECISION_THRESHOLD).astype(int)
 
     def params(self) -> dict:
         return {
@@ -235,11 +228,11 @@ def train_cascade(text_train, label_train, **options):
 
 # Command-line key -> (name in results and MLflow, training function, extra packages)
 MODELS = {
-    "nb": ("Naive Bayes (baseline)", train_naive_bayes, []),
-    "lr": ("Logistic regression", train_logistic_regression, []),
-    "cnn": ("CNN (word tokenizer)", train_cnn, ["torch"]),
-    "bert": ("DistilBERT (fine-tuned)", train_distilbert, ["torch", "transformers"]),
-    "cascade": ("Cascade (LR -> DistilBERT)", train_cascade, ["torch", "transformers"]),
+    "nb": (MODEL_NAMES["nb"], train_naive_bayes, []),
+    "lr": (MODEL_NAMES["lr"], train_logistic_regression, []),
+    "cnn": (MODEL_NAMES["cnn"], train_cnn, ["torch"]),
+    "bert": (MODEL_NAMES["bert"], train_distilbert, ["torch", "transformers"]),
+    "cascade": (MODEL_NAMES["cascade"], train_cascade, ["torch", "transformers"]),
 }
 MODEL_ORDER = [name for name, _, _ in MODELS.values()]
 DEFAULT_MODELS = ["nb", "lr", "cnn", "bert"]  # the cascade only runs when asked for
@@ -335,9 +328,13 @@ def log_mlflow_run(
             print(f"  Warning: model files were not uploaded to MLflow ({error}).")
 
 
-def save_model(key, model):
-    """Save a fitted model to models/<key>/ so that the API can load it later."""
-    folder = MODELS_DIR / key
+def save_model(key, model, scores=None, *, models_dir=MODELS_DIR, training=None):
+    """Save a fitted model to models/<key>/ so that the API can load it later.
+
+    Besides the model files, model.json (the manifest) records the version, the threshold,
+    the input/output contract, the test results and reference predictions for a reload check.
+    """
+    folder = models_dir / key
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
@@ -349,10 +346,11 @@ def save_model(key, model):
         model.slow_model.save(folder / "distilbert")
     else:
         model.save(folder)
-    (folder / "model.json").write_text(
-        json.dumps({"key": key, "name": MODELS[key][0]}, indent=2), "utf-8"
+    manifest = write_manifest(
+        key, model, folder, scores=scores, training=training,
+        source="trained model in memory",
     )
-    print(f"  Saved to {folder.relative_to(ROOT)}")
+    print(f"  Saved to {folder} as version {manifest['model_version']}")
 
 
 def free_gpu_memory():
@@ -429,7 +427,18 @@ def compare_models(
             dataset_sha256=dataset_sha256,
             upload_model=upload_models,
         )
-        save_model(key, model)
+        save_model(
+            key,
+            model,
+            scores,
+            training={
+                "dataset": data_path.name,
+                "dataset_sha256": dataset_sha256,
+                "split": "stratified",
+                "test_size": TEST_SIZE,
+                "seed": SEED,
+            },
+        )
         rows.append({"model": name, **scores})
         if on_result is not None:
             on_result(pd.DataFrame(rows))  # keep finished results even if a later model fails

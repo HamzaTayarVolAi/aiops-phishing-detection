@@ -21,6 +21,8 @@ import numpy as np
 from sklearn.metrics import f1_score
 from sklearn.model_selection import train_test_split
 
+from common import DECISION_THRESHOLD
+
 VALIDATION_SIZE = 0.10  # share of the training emails used for validation
 PREDICT_BATCH_SIZE = 64
 PROGRESS_EVERY = 200  # print a progress line after this many training batches
@@ -221,7 +223,7 @@ class TextCNNClassifier:
         return np.concatenate(probabilities)
 
     def _predict_ids(self, ids: np.ndarray) -> np.ndarray:
-        return (self._probabilities_from_ids(ids) >= 0.5).astype(np.int64)
+        return (self._probabilities_from_ids(ids) >= DECISION_THRESHOLD).astype(np.int64)
 
     def predict_proba(self, texts) -> np.ndarray:
         """Probability of spam or phishing for each text."""
@@ -407,7 +409,7 @@ class DistilBertClassifier:
         return probabilities
 
     def predict(self, texts) -> np.ndarray:
-        return (self.predict_proba(texts) >= 0.5).astype(np.int64)
+        return (self.predict_proba(texts) >= DECISION_THRESHOLD).astype(np.int64)
 
     @classmethod
     def load(cls, folder: Path):

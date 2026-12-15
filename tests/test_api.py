@@ -23,13 +23,23 @@ class BrokenModel:
         raise RuntimeError("model crashed")
 
 
-def client_with(monkeypatch, model=None, error=None):
-    def fake_load(key):
+FAKE_MANIFEST = {
+    "name": "Fake model",
+    "model_version": "fake-20261214-abcd1234",
+    "decision_threshold": 0.5,
+    "files": {"model.joblib": "0" * 64},
+}
+
+
+def client_with(monkeypatch, model=None, error=None, file_problems=()):
+    def fake_manifest(key):
         if error:
             raise FileNotFoundError(error)
-        return "Fake model", model
+        return dict(FAKE_MANIFEST)
 
-    monkeypatch.setattr(main, "load_model", fake_load)
+    monkeypatch.setattr(main, "load_manifest", fake_manifest)
+    monkeypatch.setattr(main, "check_artifact_files", lambda key: list(file_problems))
+    monkeypatch.setattr(main, "load_model", lambda key: ("Fake model", model))
     return TestClient(main.app)
 
 
@@ -43,6 +53,7 @@ def test_health_ok(client):
     response = client.get("/health")
     assert response.status_code == 200
     assert response.json()["status"] == "ok"
+    assert response.json()["model_version"] == FAKE_MANIFEST["model_version"]
 
 
 def test_predict_spam(client):
@@ -52,6 +63,16 @@ def test_predict_spam(client):
     assert body["label"] == 1
     assert body["label_name"] == "spam or phishing"
     assert 0 <= body["spam_probability"] <= 1
+    assert body["threshold"] == 0.5
+    assert body["model_version"] == FAKE_MANIFEST["model_version"]
+
+
+def test_output_contract_has_all_fields(client):
+    body = client.post("/predict", json={"text": "hello"}).json()
+    assert set(body) == {
+        "label", "label_name", "spam_probability", "threshold",
+        "model", "model_version", "device", "milliseconds",
+    }
 
 
 def test_predict_legitimate(client):
@@ -89,6 +110,21 @@ def test_missing_model_gives_503(monkeypatch):
         response = test_client.post("/predict", json={"text": "hello"})
         assert response.status_code == 503
         assert "not loaded" in response.json()["detail"]
+
+
+def test_changed_model_files_give_503(monkeypatch):
+    with client_with(monkeypatch, FakeModel(), file_problems=["changed file: model.joblib"]) as test_client:
+        assert test_client.get("/health").status_code == 503
+        response = test_client.post("/predict", json={"text": "hello"})
+        assert response.status_code == 503
+        assert "do not match the manifest" in response.json()["detail"]
+
+
+def test_model_info_shows_version_and_threshold(client):
+    info = client.get("/model").json()
+    assert info["model_version"] == FAKE_MANIFEST["model_version"]
+    assert info["decision_threshold"] == 0.5
+    assert "files" not in info
 
 
 def test_model_error_gives_500(monkeypatch):
